@@ -15,7 +15,7 @@ $ bundle add async-safe
 Enable monitoring in your test suite or development environment:
 
 ~~~ ruby
-require 'async/safe'
+require "async/safe"
 
 # Enable monitoring
 Async::Safe.enable!
@@ -44,7 +44,7 @@ end.resume
 However, actual concurrent access is detected:
 
 ~~~ ruby
-require 'async'
+require "async"
 
 counter = Counter.new
 counter.increment
@@ -118,10 +118,10 @@ Fiber.schedule do
 end
 
 # But concurrent access is detected:
-require 'async'
+require "async"
 Async do |task|
-	task.async { body.read }  # Two fibers accessing
-	task.async { body.read }  # at the same time → ViolationError!
+	task.async{body.read}  # Two fibers accessing
+	task.async{body.read}  # at the same time → ViolationError!
 end
 ~~~
 
@@ -227,7 +227,7 @@ end
 Add to your test helper (e.g., `config/sus.rb` or `spec/spec_helper.rb`):
 
 ~~~ ruby
-require 'async/safe'
+require "async/safe"
 
 Async::Safe.enable!
 ~~~

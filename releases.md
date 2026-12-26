@@ -1,5 +1,9 @@
 # Releases
 
+## Unreleased
+
+  - Fix guard-based guards being released by garbage collection while held, which could miss concurrent access or report false concurrent access.
+
 ## v0.5.1
 
   - Protect against missing guard in `check_return`.
