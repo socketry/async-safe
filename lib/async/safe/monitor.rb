@@ -21,6 +21,9 @@ module Async
 			FROZEN = Kernel.instance_method(:frozen?)
 			CLASS = Kernel.instance_method(:class)
 			
+			# The fiber instance variable which holds the guards hashes that fiber holds guards in.
+			HELD_GUARDS = :@async_safe_held_guards
+			
 			# Initialize a new concurrency monitor.
 			def initialize
 				@guards = ObjectSpace::WeakMap.new  # Tracks {object => fiber} or {object => {guard => fiber}}
@@ -137,6 +140,7 @@ module Async
 						else
 							# Acquire this guard
 							guards[guard] = current
+							retain_guards(current, guards)
 						end
 					end
 				end
@@ -151,9 +155,7 @@ module Async
 				# Skip tracking class/module methods:
 				return if IS_A.bind_call(object, Module)
 				
-				# Skip frozen objects:
-				return if FROZEN.bind_call(object)
-				
+				# Unlike `check_call`, don't skip frozen objects: an object may have been frozen during the method, and any guard it acquired before then must still be released.
 				method = trace_point.method_id
 				
 				# Check the object's actual class:
@@ -180,12 +182,41 @@ module Async
 						guard = safe
 						
 						if entry.is_a?(Hash)
-							entry.delete(guard) if entry[guard] == current
+							if entry[guard] == current
+								entry.delete(guard)
+								release_guards(current, entry)
+							end
+							
 							# Clean up empty guards hash
 							clear_guard(object) if entry.empty?
 						end
 					end
 				end
+			end
+			
+			# `ObjectSpace::WeakMap` holds its values weakly, so a guards hash which is only referenced by `@guards` could be garbage collected while its guards are held. So each fiber which holds a guard keeps the guards hash alive, until it releases its last guard in it. If the fiber is abandoned, both can be garbage collected.
+			#
+			# @parameter fiber [Fiber] The fiber which acquired a guard.
+			# @parameter guards [Hash] The guards hash it acquired the guard in.
+			private def retain_guards(fiber, guards)
+				# We can't keep a frozen fiber's guards alive, so they may be garbage collected while held, as before:
+				return if FROZEN.bind_call(fiber)
+				
+				unless held = fiber.instance_variable_get(HELD_GUARDS)
+					held = fiber.instance_variable_set(HELD_GUARDS, {}.compare_by_identity)
+				end
+				
+				held[guards] = true
+			end
+			
+			# Stop keeping a guards hash alive for a fiber, unless it still holds another guard in it.
+			#
+			# @parameter fiber [Fiber] The fiber which released a guard.
+			# @parameter guards [Hash] The guards hash it released the guard in.
+			private def release_guards(fiber, guards)
+				return if guards.value?(fiber)
+				
+				fiber.instance_variable_get(HELD_GUARDS)&.delete(guards)
 			end
 			
 			if ObjectSpace::WeakMap.method_defined?(:delete)

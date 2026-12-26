@@ -302,5 +302,124 @@ describe Async::Safe::Monitor do
 				expect(error.message).to include("guard: readable")
 			end
 		end
+		
+		with "garbage collection" do
+			let(:stream_class) do
+				Class.new do
+					def self.async_safe?(method)
+						case method
+						when :read, :each_chunk, :finish then :readable
+						else false
+						end
+					end
+					
+					const_set(:ASYNC_SAFE, false)
+					
+					def read
+						"reading"
+					end
+					
+					def drain
+						"draining"
+					end
+					
+					def consume
+						"consuming"
+					end
+					
+					def each_chunk
+						3.times{|index| yield index}
+					end
+					
+					def finish
+						freeze
+					end
+				end
+			end
+			
+			let(:stream) {stream_class.new}
+			
+			def trace_point(method)
+				MockTracePoint.new(stream, method, stream_class, "test.rb", 1)
+			end
+			
+			it "does not report a guard holder's unguarded call after another fiber's" do
+				# A fiber starts a read, and is suspended in it, e.g. waiting for data:
+				monitor.__send__(:check_call, trace_point(:read))
+				
+				GC.start
+				
+				# Another fiber calls an unguarded method, and is suspended in it, e.g. writing:
+				Fiber.new do
+					monitor.__send__(:check_call, trace_point(:drain))
+				end.resume
+				
+				# The read continues, and calls another unguarded method, as it did before the other fiber started:
+				monitor.__send__(:check_call, trace_point(:consume))
+				
+				expect(monitor.guards[stream]).to be == {readable: Fiber.current}
+			end
+			
+			it "still detects concurrent access within the same guard" do
+				monitor.__send__(:check_call, trace_point(:read))
+				
+				GC.start
+				
+				expect do
+					Fiber.new do
+						monitor.__send__(:check_call, trace_point(:read))
+					end.resume
+				end.to raise_exception(Async::Safe::ViolationError) do |error|
+					expect(error.message).to include("guard: readable")
+				end
+			end
+			
+			it "does not keep the guards of an abandoned fiber alive" do
+				streams = ObjectSpace::WeakMap.new
+				
+				monitor.enable!
+				
+				100.times do
+					stream = stream_class.new
+					streams[stream] = true
+					
+					# The enumerator's fiber holds the guard, and is abandoned in the middle of `each_chunk`:
+					stream.enum_for(:each_chunk).next
+				end
+				
+				monitor.disable!
+				GC.start
+				
+				# Conservative stack scanning may keep a few alive:
+				expect(streams.keys.size).to be < 10
+			ensure
+				monitor.disable!
+			end
+			
+			it "can track a guarded method called from a frozen fiber" do
+				monitor.enable!
+				
+				result = Fiber.new{stream.read}.tap(&:freeze).resume
+				
+				expect(result).to be == "reading"
+				expect(monitor.guards[stream]).to be == nil
+			ensure
+				monitor.disable!
+			end
+			
+			it "releases the guard of an object frozen during a guarded method" do
+				held = Fiber.current.instance_variable_get(Async::Safe::Monitor::HELD_GUARDS)&.size || 0
+				
+				monitor.enable!
+				stream.finish
+				monitor.disable!
+				
+				expect(stream).to be(:frozen?)
+				expect(monitor.guards[stream]).to be == nil
+				expect(Fiber.current.instance_variable_get(Async::Safe::Monitor::HELD_GUARDS)&.size || 0).to be == held
+			ensure
+				monitor.disable!
+			end
+		end
 	end
 end
