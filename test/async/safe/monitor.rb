@@ -375,6 +375,9 @@ describe Async::Safe::Monitor do
 			end
 			
 			it "does not keep the guards of an abandoned fiber alive" do
+				# Other implementations keep an abandoned enumerator's fiber, and so its object, alive even without the monitor:
+				skip "Abandoned fibers are not collected on #{RUBY_ENGINE}." unless RUBY_ENGINE == "ruby"
+				
 				streams = ObjectSpace::WeakMap.new
 				
 				monitor.enable!
